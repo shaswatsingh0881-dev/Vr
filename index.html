@@ -10,11 +10,26 @@
   html,body { margin:0; height:100%; background:#05080a; color:var(--ink); font:15px/1.4 system-ui,sans-serif; overflow:hidden; touch-action:none; }
   #cam { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; }
   #ov { position:fixed; inset:0; width:100%; height:100%; pointer-events:none; }
-  #screen { position:fixed; left:0; top:0; display:none; border:1px solid var(--line); border-radius:10px; background:#000; overflow:hidden; box-shadow:0 18px 50px rgba(0,0,0,.55); }
-  #screen.grab { border-color:var(--lime); box-shadow:0 0 0 2px var(--lime),0 18px 50px rgba(0,0,0,.55); }
-  #bar { height:28px; background:var(--glass); backdrop-filter:blur(8px); display:flex; align-items:center; justify-content:center; font-size:12px; cursor:grab; touch-action:none; }
-  #bar i { width:36px; height:4px; border-radius:2px; background:var(--line); }
-  #yt { width:100%; height:calc(100% - 28px); border:0; display:block; }
+  .win { position:fixed; left:0; top:0; display:flex; flex-direction:column; border:1px solid var(--line); border-radius:10px; background:#000; overflow:hidden; box-shadow:0 18px 50px rgba(0,0,0,.55); }
+  .win.grab { border-color:var(--lime); box-shadow:0 0 0 2px var(--lime),0 18px 50px rgba(0,0,0,.55); }
+  .win.active:not(.grab) { border-color:rgba(198,244,50,.6); }
+  .bar { height:28px; flex:none; background:var(--glass); backdrop-filter:blur(8px); display:flex; align-items:center; justify-content:space-between; padding:0 8px; font-size:12px; cursor:grab; touch-action:none; }
+  .bar i { width:36px; height:4px; border-radius:2px; background:var(--line); }
+  .bar b { width:24px; height:24px; display:grid; place-items:center; font-size:16px; cursor:pointer; }
+  .frame { flex:1; width:100%; border:0; display:block; background:#fff; }
+  .content { flex:1; width:100%; min-height:0; overflow:auto; background:#0b0e10; display:none; align-items:center; justify-content:center; }
+  .content > * { max-width:100%; max-height:100%; }
+  .content pre { margin:0; padding:12px; width:100%; height:100%; overflow:auto; white-space:pre-wrap; color:#e8ece9; font:13px/1.45 ui-monospace,monospace; }
+  .content .note { padding:20px; text-align:center; color:#b8c0bb; }
+  #stage { position:fixed; inset:0; }
+  body.vr #stage { inset:0; }
+  #vrwrap { position:fixed; inset:0; display:none; background:#000; }
+  body.vr #vrwrap { display:flex; }
+  .eye { position:relative; width:50%; height:100%; overflow:hidden; }
+  .eye canvas { position:absolute; inset:0; width:100%; height:100%; }
+  #vrx { position:fixed; top:8px; left:50%; transform:translateX(-50%); z-index:50; padding:6px 14px; font-size:13px; opacity:.7; display:none; }
+  body.vr #vrx { display:block; }
+  body.vr #ui { display:none; }
   #ui { position:fixed; left:0; right:0; bottom:0; padding:12px 12px calc(12px + env(safe-area-inset-bottom,0px)); display:flex; gap:8px; background:linear-gradient(transparent,rgba(0,0,0,.6)); }
   #ui input { flex:1; min-width:0; padding:11px 12px; border-radius:10px; border:1px solid var(--line); background:var(--glass); color:var(--ink); font:inherit; }
   button { padding:11px 16px; border-radius:10px; border:0; background:var(--lime); color:#0b1000; font:600 15px system-ui,sans-serif; }
@@ -27,18 +42,26 @@
 </head>
 <body>
 <video id="cam" playsinline muted autoplay></video>
-<canvas id="ov"></canvas>
-
-<div id="screen">
-  <div id="bar"><i></i></div>
-  <iframe id="yt" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
+<div id="stage">
+  <canvas id="ov"></canvas>
+  <div id="wins"></div>
 </div>
+
+<div id="vrwrap">
+  <div class="eye"><canvas id="eyeL"></canvas></div>
+  <div class="eye"><canvas id="eyeR"></canvas></div>
+</div>
+<button id="vrx" class="ghost">Exit VR</button>
 
 <div id="ui" hidden>
-  <input id="url" placeholder="Paste a YouTube link" inputmode="url">
-  <button id="load">Play</button>
+  <input id="url" placeholder="Paste any link (website, video, PDF)" inputmode="url">
+  <button id="load">Open</button>
+  <button id="add" class="ghost">+ Window</button>
+  <button id="file" class="ghost">File</button>
+  <button id="vrbtn" class="ghost">VR</button>
   <button id="flip" class="ghost">Flip</button>
 </div>
+<input id="picker" type="file" hidden>
 
 <div id="intro">
   <h1>SK Vision</h1>
@@ -52,26 +75,124 @@
 (() => {
   const $ = id => document.getElementById(id);
   const cam = $('cam'), ov = $('ov'), ctx = ov.getContext('2d');
-  const scr = $('screen'), yt = $('yt');
   let facing = 'environment', stream = null, hands = null, running = false;
-  const S = { x: 0, y: 0, w: 0, h: 0 };            // floating screen rect (px)
   const H = [{ pinch:false }, { pinch:false }];    // per-hand pinch state
-  let drag = null, scale = null;
+  const MAX = 4, wins = []; let cur = null;       // up to 4 windows
+  let drag = null, scale = null, dragWin = null;
 
   function resize() { ov.width = innerWidth; ov.height = innerHeight; }
   addEventListener('resize', resize); resize();
 
-  function applyRect() {
-    S.w = Math.max(160, Math.min(S.w, innerWidth * 1.2));
-    S.h = S.w * 9 / 16 + 28;
-    scr.style.transform = `translate(${S.x}px,${S.y}px)`;
-    scr.style.width = S.w + 'px'; scr.style.height = S.h + 'px';
+  function applyRect(w) {
+    w.w = Math.max(160, Math.min(w.w, innerWidth * 1.2));
+    w.h = w.w * 9 / 16 + 28;
+    w.el.style.transform = `translate(${w.x}px,${w.y}px)`;
+    w.el.style.width = w.w + 'px'; w.el.style.height = w.h + 'px';
+  }
+  function setActive(w) { cur = w; wins.forEach(o => o.el.classList.toggle('active', o === w && wins.length > 1)); if (w) wins.splice(wins.indexOf(w), 1), wins.push(w), wins.forEach((o, i) => o.el.style.zIndex = 10 + i); }
+
+  function addWindow() {
+    if (wins.length >= MAX) { alert('Maximum 4 windows. Close one with the x button.'); return cur; }
+    const el = document.createElement('div'); el.className = 'win';
+    el.innerHTML = '<div class="bar"><span></span><i></i><b>×</b></div><iframe class="frame" allow="autoplay; encrypted-media; fullscreen; picture-in-picture; clipboard-write" allowfullscreen></iframe><div class="content"></div>';
+    $('wins').appendChild(el);
+    const n = wins.length, base = Math.min(innerWidth * .55, 420);
+    const w = { el, bar: el.querySelector('.bar'), frame: el.querySelector('.frame'), content: el.querySelector('.content'),
+      x: 16 + n * 40, y: innerHeight * .12 + n * 44, w: base, h: 0, blob: null };
+    w.frame.style.display = 'none';
+    applyRect(w); wins.push(w);
+    // drag by top bar (touch / mouse)
+    let tp = null;
+    w.bar.addEventListener('pointerdown', e => { if (e.target.tagName === 'B') return; setActive(w); tp = { dx: e.clientX - w.x, dy: e.clientY - w.y }; w.bar.setPointerCapture(e.pointerId); });
+    w.bar.addEventListener('pointermove', e => { if (tp) { w.x = e.clientX - tp.dx; w.y = e.clientY - tp.dy; applyRect(w); } });
+    w.bar.addEventListener('pointerup', () => tp = null);
+    w.el.addEventListener('pointerdown', () => setActive(w));
+    w.bar.querySelector('b').onclick = () => closeWindow(w);
+    setActive(w); updateAdd();
+    return w;
+  }
+  function closeWindow(w) {
+    if (w.blob) URL.revokeObjectURL(w.blob);
+    w.el.remove(); wins.splice(wins.indexOf(w), 1);
+    if (dragWin === w) { drag = null; dragWin = null; }
+    cur = wins[wins.length - 1] || null; setActive(cur); updateAdd();
+  }
+  function updateAdd() { $('add').textContent = wins.length >= MAX ? 'Max 4' : `+ Window (${wins.length}/${MAX})`; }
+
+  // target window: the active one, or a new one if none exists
+  const target = () => cur || addWindow();
+  function showFrame(w, src) { w.content.style.display = 'none'; w.content.innerHTML = ''; w.frame.style.display = 'block'; w.frame.src = src; }
+  function showContent(w, node) { w.frame.style.display = 'none'; w.frame.src = 'about:blank'; w.content.innerHTML = ''; w.content.appendChild(node); w.content.style.display = 'flex'; }
+  function note(t) { const d = document.createElement('div'); d.className = 'note'; d.textContent = t; return d; }
+
+  function openLink(raw) {
+    let v = (raw || '').trim();
+    if (!v) return;
+    const w = target(); if (!w) return;
+    const m = v.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([\w-]{11})/);
+    if (m) return showFrame(w, `https://www.youtube-nocookie.com/embed/${m[1]}?playsinline=1&autoplay=1&rel=0`);
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(v)) v = 'https://' + v;
+    const gd = v.match(/drive\.google\.com\/file\/d\/([\w-]+)/);
+    if (gd) v = `https://drive.google.com/file/d/${gd[1]}/preview`;
+    if (/\.(png|jpe?g|gif|webp|svg|avif)(\?|$)/i.test(v)) { const i = new Image(); i.src = v; return showContent(w, i); }
+    if (/\.(mp4|webm|ogv|mov|m4v)(\?|$)/i.test(v)) { const x = document.createElement('video'); x.src = v; x.controls = true; x.playsInline = true; x.autoplay = true; return showContent(w, x); }
+    if (/\.(mp3|wav|ogg|m4a|aac)(\?|$)/i.test(v)) { const x = document.createElement('audio'); x.src = v; x.controls = true; x.autoplay = true; return showContent(w, x); }
+    showFrame(w, v);   // websites, PDFs, anything else
   }
 
-  function embed(v) {
-    const m = (v || '').match(/(?:v=|youtu\.be\/|embed\/|shorts\/|live\/)([\w-]{11})/) || (v||'').match(/^([\w-]{11})$/);
-    const id = m ? m[1] : 'jfKfPfyJRdk';
-    yt.src = `https://www.youtube-nocookie.com/embed/${id}?playsinline=1&autoplay=1&rel=0`;
+  async function openFile(f) {
+    if (!f) return;
+    const w = target(); if (!w) return;
+    if (w.blob) URL.revokeObjectURL(w.blob);
+    w.blob = URL.createObjectURL(f);
+    const t = f.type || '', n = f.name.toLowerCase();
+    if (t.startsWith('image/')) { const i = new Image(); i.src = w.blob; return showContent(w, i); }
+    if (t.startsWith('video/')) { const x = document.createElement('video'); x.src = w.blob; x.controls = true; x.playsInline = true; x.autoplay = true; return showContent(w, x); }
+    if (t.startsWith('audio/')) { const x = document.createElement('audio'); x.src = w.blob; x.controls = true; x.autoplay = true; return showContent(w, x); }
+    if (t === 'application/pdf' || n.endsWith('.pdf')) return showFrame(w, w.blob);
+    if (t.startsWith('text/') || /\.(txt|md|json|csv|js|css|html?|xml|log|py|java|c|cpp|ini|yml|yaml)$/.test(n)) {
+      const pre = document.createElement('pre'); pre.textContent = await f.text(); return showContent(w, pre);
+    }
+    showContent(w, note('This file type cannot be previewed in the browser: ' + f.name));
+  }
+
+  // ---------- VR (split screen for phone headsets) ----------
+  const eL = $('eyeL'), eR = $('eyeR');
+  let vr = false;
+  function drawVR() {
+    if (!vr) return;
+    const ow = innerWidth / 2, oh = innerHeight;
+    [eL, eR].forEach(c => { if (c.width !== ow) c.width = ow; if (c.height !== oh) c.height = oh; });
+    if (cam.videoWidth) {
+      const vw = cam.videoWidth, vh = cam.videoHeight, k = Math.max(ow / vw, oh / vh);
+      const w = vw * k, h = vh * k, x = (ow - w) / 2, y = (oh - h) / 2;
+      [eL, eR].forEach(c => {
+        const g = c.getContext('2d'); g.save();
+        if (facing === 'user') { g.translate(ow, 0); g.scale(-1, 1); }
+        g.drawImage(cam, x, y, w, h); g.restore();
+        // floating screen placeholder (live pages cannot be copied into a canvas)
+        wins.forEach(o => {
+          const sx = o.x / innerWidth * ow, sw = o.w / innerWidth * ow, sy = o.y, sh = o.h;
+          g.fillStyle = 'rgba(10,14,18,.55)'; g.fillRect(sx, sy, sw, sh);
+          g.strokeStyle = o.el.classList.contains('grab') ? '#c6f432' : 'rgba(255,255,255,.5)';
+          g.lineWidth = 2; g.strokeRect(sx, sy, sw, sh);
+        });
+      });
+    }
+    requestAnimationFrame(drawVR);
+  }
+  async function setVR(on) {
+    vr = on; document.body.classList.toggle('vr', on);
+    if (on) {
+      try { await document.documentElement.requestFullscreen(); } catch (e) {}
+      try { await screen.orientation.lock('landscape'); } catch (e) {}
+      cam.style.visibility = 'hidden'; drawVR();
+    } else {
+      cam.style.visibility = 'visible';
+      try { screen.orientation.unlock(); } catch (e) {}
+      if (document.fullscreenElement) document.exitFullscreen();
+    }
+    resize();
   }
 
   async function openCamera() {
@@ -93,7 +214,8 @@
   }
 
   const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
-  const inside = (p, m = 24) => p.x > S.x - m && p.x < S.x + S.w + m && p.y > S.y - m && p.y < S.y + S.h + m;
+  const inside = (w, p, m = 24) => p.x > w.x - m && p.x < w.x + w.w + m && p.y > w.y - m && p.y < w.y + w.h + m;
+  const hit = p => { for (let i = wins.length - 1; i >= 0; i--) if (inside(wins[i], p)) return wins[i]; return null; };
 
   function onResults(r) {
     ctx.clearRect(0, 0, ov.width, ov.height);
@@ -114,23 +236,27 @@
     seen.forEach((s, i) => { if (!s) H[i].pinch = false; });
 
     const a = H[0].pinch && pts[0], b = H[1].pinch && pts[1];
-    if (a && b) {                                   // two-hand resize
-      const dist = d(a, b);
-      if (!scale) scale = { dist, w: S.w, cx: S.x + S.w / 2, cy: S.y + S.h / 2 };
-      S.w = scale.w * dist / scale.dist;
-      applyRect();
-      S.x = scale.cx - S.w / 2; S.y = scale.cy - S.h / 2; applyRect();
-      drag = null; scr.classList.add('grab');
+    wins.forEach(o => o.el.classList.remove('grab'));
+    if (a && b) {                                   // two-hand resize of the window being held
+      const w = scale ? scale.win : (hit(a) || hit(b) || cur);
+      if (w) {
+        const dist = d(a, b);
+        if (!scale) scale = { win: w, dist, w: w.w, cx: w.x + w.w / 2, cy: w.y + w.h / 2 };
+        w.w = scale.w * dist / scale.dist; applyRect(w);
+        w.x = scale.cx - w.w / 2; w.y = scale.cy - w.h / 2; applyRect(w);
+        w.el.classList.add('grab'); setActive(w);
+      }
+      drag = null; dragWin = null;
     } else {
       scale = null;
       const p = a || b;
       if (p) {
-        if (!drag && inside(p)) drag = { dx: p.x - S.x, dy: p.y - S.y };
-        if (drag) {
-          S.x += (p.x - drag.dx - S.x) * 0.6; S.y += (p.y - drag.dy - S.y) * 0.6; applyRect();
-          scr.classList.add('grab');
+        if (!drag) { const w = hit(p); if (w) { dragWin = w; drag = { dx: p.x - w.x, dy: p.y - w.y }; setActive(w); } }
+        if (drag && dragWin) {
+          dragWin.x += (p.x - drag.dx - dragWin.x) * 0.6; dragWin.y += (p.y - drag.dy - dragWin.y) * 0.6; applyRect(dragWin);
+          dragWin.el.classList.add('grab');
         }
-      } else { drag = null; scr.classList.remove('grab'); }
+      } else { drag = null; dragWin = null; }
     }
   }
 
@@ -140,14 +266,13 @@
     requestAnimationFrame(loop);
   }
 
-  // touch / mouse fallback: drag by the top bar
-  let tp = null;
-  $('bar').addEventListener('pointerdown', e => { tp = { dx: e.clientX - S.x, dy: e.clientY - S.y }; e.target.setPointerCapture(e.pointerId); });
-  $('bar').addEventListener('pointermove', e => { if (tp) { S.x = e.clientX - tp.dx; S.y = e.clientY - tp.dy; applyRect(); } });
-  $('bar').addEventListener('pointerup', () => tp = null);
-
-  $('load').onclick = () => embed($('url').value);
-  $('url').addEventListener('keydown', e => { if (e.key === 'Enter') embed($('url').value); });
+  $('load').onclick = () => openLink($('url').value);
+  $('url').addEventListener('keydown', e => { if (e.key === 'Enter') openLink($('url').value); });
+  $('add').onclick = () => { const w = addWindow(); if (w) showContent(w, note('Paste a link below or tap File to open something here.')); };
+  $('file').onclick = () => $('picker').click();
+  $('picker').onchange = e => openFile(e.target.files[0]);
+  $('vrbtn').onclick = () => setVR(true);
+  $('vrx').onclick = () => setVR(false);
   $('flip').onclick = async () => { facing = facing === 'environment' ? 'user' : 'environment'; await openCamera(); };
 
   $('start').onclick = async () => {
@@ -157,9 +282,8 @@
       hands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}` });
       hands.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: .6, minTrackingConfidence: .5 });
       hands.onResults(onResults);
-      S.w = Math.min(innerWidth * .8, 520);
-      S.x = (innerWidth - S.w) / 2; S.y = innerHeight * .18;
-      applyRect(); scr.style.display = 'block'; embed('');
+      const w0 = addWindow(); w0.w = Math.min(innerWidth * .8, 520); w0.x = (innerWidth - w0.w) / 2; w0.y = innerHeight * .18; applyRect(w0);
+      showContent(w0, note('Paste a link below or tap File to open something here.'));
       $('intro').remove(); $('ui').hidden = false;
       running = true; loop();
     } catch (e) {

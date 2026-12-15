@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>SK Vision</title>
+<style>
+  :root { --ink:#f3f5f2; --glass:rgba(14,18,22,.62); --line:rgba(255,255,255,.22); --lime:#c6f432; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:#05080a; color:var(--ink); font:15px/1.4 system-ui,sans-serif; overflow:hidden; touch-action:none; }
+  #cam { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; }
+  #ov { position:fixed; inset:0; width:100%; height:100%; pointer-events:none; }
+  #screen { position:fixed; left:0; top:0; display:none; border:1px solid var(--line); border-radius:10px; background:#000; overflow:hidden; box-shadow:0 18px 50px rgba(0,0,0,.55); }
+  #screen.grab { border-color:var(--lime); box-shadow:0 0 0 2px var(--lime),0 18px 50px rgba(0,0,0,.55); }
+  #bar { height:28px; background:var(--glass); backdrop-filter:blur(8px); display:flex; align-items:center; justify-content:center; font-size:12px; cursor:grab; touch-action:none; }
+  #bar i { width:36px; height:4px; border-radius:2px; background:var(--line); }
+  #yt { width:100%; height:calc(100% - 28px); border:0; display:block; }
+  #ui { position:fixed; left:0; right:0; bottom:0; padding:12px 12px calc(12px + env(safe-area-inset-bottom,0px)); display:flex; gap:8px; background:linear-gradient(transparent,rgba(0,0,0,.6)); }
+  #ui input { flex:1; min-width:0; padding:11px 12px; border-radius:10px; border:1px solid var(--line); background:var(--glass); color:var(--ink); font:inherit; }
+  button { padding:11px 16px; border-radius:10px; border:0; background:var(--lime); color:#0b1000; font:600 15px system-ui,sans-serif; }
+  button.ghost { background:var(--glass); color:var(--ink); border:1px solid var(--line); }
+  #intro { position:fixed; inset:0; display:flex; flex-direction:column; justify-content:center; gap:14px; padding:28px; background:#05080a; }
+  #intro h1 { margin:0; font-size:40px; letter-spacing:-.02em; }
+  #intro p { margin:0; max-width:34ch; color:#b8c0bb; }
+  #msg { color:#ff9a8a; min-height:1.4em; }
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<canvas id="ov"></canvas>
+
+<div id="screen">
+  <div id="bar"><i></i></div>
+  <iframe id="yt" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
+</div>
+
+<div id="ui" hidden>
+  <input id="url" placeholder="Paste a YouTube link" inputmode="url">
+  <button id="load">Play</button>
+  <button id="flip" class="ghost">Flip</button>
+</div>
+
+<div id="intro">
+  <h1>SK Vision</h1>
+  <p>See the room through your camera with a video screen floating in it. Pinch the screen to move it. Pinch with both hands to resize.</p>
+  <button id="start">Start camera</button>
+  <div id="msg"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const cam = $('cam'), ov = $('ov'), ctx = ov.getContext('2d');
+  const scr = $('screen'), yt = $('yt');
+  let facing = 'environment', stream = null, hands = null, running = false;
+  const S = { x: 0, y: 0, w: 0, h: 0 };            // floating screen rect (px)
+  const H = [{ pinch:false }, { pinch:false }];    // per-hand pinch state
+  let drag = null, scale = null;
+
+  function resize() { ov.width = innerWidth; ov.height = innerHeight; }
+  addEventListener('resize', resize); resize();
+
+  function applyRect() {
+    S.w = Math.max(160, Math.min(S.w, innerWidth * 1.2));
+    S.h = S.w * 9 / 16 + 28;
+    scr.style.transform = `translate(${S.x}px,${S.y}px)`;
+    scr.style.width = S.w + 'px'; scr.style.height = S.h + 'px';
+  }
+
+  function embed(v) {
+    const m = (v || '').match(/(?:v=|youtu\.be\/|embed\/|shorts\/|live\/)([\w-]{11})/) || (v||'').match(/^([\w-]{11})$/);
+    const id = m ? m[1] : 'jfKfPfyJRdk';
+    yt.src = `https://www.youtube-nocookie.com/embed/${id}?playsinline=1&autoplay=1&rel=0`;
+  }
+
+  async function openCamera() {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    cam.srcObject = stream; await cam.play();
+    cam.style.transform = facing === 'user' ? 'scaleX(-1)' : 'none';
+  }
+
+  // map normalized landmark -> screen px, matching object-fit: cover
+  function toScreen(p) {
+    const vw = cam.videoWidth, vh = cam.videoHeight, W = innerWidth, Hh = innerHeight;
+    const k = Math.max(W / vw, Hh / vh);
+    let x = p.x * vw * k - (vw * k - W) / 2;
+    const y = p.y * vh * k - (vh * k - Hh) / 2;
+    if (facing === 'user') x = W - x;
+    return { x, y };
+  }
+
+  const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const inside = (p, m = 24) => p.x > S.x - m && p.x < S.x + S.w + m && p.y > S.y - m && p.y < S.y + S.h + m;
+
+  function onResults(r) {
+    ctx.clearRect(0, 0, ov.width, ov.height);
+    const seen = [false, false], pts = [null, null];
+    (r.multiHandLandmarks || []).slice(0, 2).forEach((lm, i) => {
+      const pp = lm.map(toScreen);
+      const palm = d(pp[0], pp[9]) || 1;
+      const ratio = d(pp[4], pp[8]) / palm;
+      const was = H[i].pinch;
+      H[i].pinch = was ? ratio < 0.38 : ratio < 0.26;   // hysteresis
+      seen[i] = true;
+      pts[i] = { x: (pp[4].x + pp[8].x) / 2, y: (pp[4].y + pp[8].y) / 2 };
+      ctx.fillStyle = 'rgba(255,255,255,.7)';
+      pp.forEach(p => { ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, 6.3); ctx.fill(); });
+      ctx.strokeStyle = H[i].pinch ? '#c6f432' : 'rgba(255,255,255,.8)'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(pts[i].x, pts[i].y, H[i].pinch ? 12 : 18, 0, 6.3); ctx.stroke();
+    });
+    seen.forEach((s, i) => { if (!s) H[i].pinch = false; });
+
+    const a = H[0].pinch && pts[0], b = H[1].pinch && pts[1];
+    if (a && b) {                                   // two-hand resize
+      const dist = d(a, b);
+      if (!scale) scale = { dist, w: S.w, cx: S.x + S.w / 2, cy: S.y + S.h / 2 };
+      S.w = scale.w * dist / scale.dist;
+      applyRect();
+      S.x = scale.cx - S.w / 2; S.y = scale.cy - S.h / 2; applyRect();
+      drag = null; scr.classList.add('grab');
+    } else {
+      scale = null;
+      const p = a || b;
+      if (p) {
+        if (!drag && inside(p)) drag = { dx: p.x - S.x, dy: p.y - S.y };
+        if (drag) {
+          S.x += (p.x - drag.dx - S.x) * 0.6; S.y += (p.y - drag.dy - S.y) * 0.6; applyRect();
+          scr.classList.add('grab');
+        }
+      } else { drag = null; scr.classList.remove('grab'); }
+    }
+  }
+
+  async function loop() {
+    if (!running) return;
+    if (cam.readyState >= 2) { try { await hands.send({ image: cam }); } catch (e) {} }
+    requestAnimationFrame(loop);
+  }
+
+  // touch / mouse fallback: drag by the top bar
+  let tp = null;
+  $('bar').addEventListener('pointerdown', e => { tp = { dx: e.clientX - S.x, dy: e.clientY - S.y }; e.target.setPointerCapture(e.pointerId); });
+  $('bar').addEventListener('pointermove', e => { if (tp) { S.x = e.clientX - tp.dx; S.y = e.clientY - tp.dy; applyRect(); } });
+  $('bar').addEventListener('pointerup', () => tp = null);
+
+  $('load').onclick = () => embed($('url').value);
+  $('url').addEventListener('keydown', e => { if (e.key === 'Enter') embed($('url').value); });
+  $('flip').onclick = async () => { facing = facing === 'environment' ? 'user' : 'environment'; await openCamera(); };
+
+  $('start').onclick = async () => {
+    $('msg').textContent = '';
+    try {
+      await openCamera();
+      hands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}` });
+      hands.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: .6, minTrackingConfidence: .5 });
+      hands.onResults(onResults);
+      S.w = Math.min(innerWidth * .8, 520);
+      S.x = (innerWidth - S.w) / 2; S.y = innerHeight * .18;
+      applyRect(); scr.style.display = 'block'; embed('');
+      $('intro').remove(); $('ui').hidden = false;
+      running = true; loop();
+    } catch (e) {
+      $('msg').textContent = location.protocol === 'file:' || !isSecureContext
+        ? 'Camera needs HTTPS. Host this page (for example on GitHub Pages) and open it from there.'
+        : 'Could not start the camera: ' + (e.message || e.name);
+    }
+  };
+})();
+</script>
+</body>
+</html>

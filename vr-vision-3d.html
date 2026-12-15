@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>VR Vision</title>
+<style>
+  :root { --ink:#f3f5f2; --glass:rgba(14,18,22,.62); --line:rgba(255,255,255,.22); --lime:#c6f432; }
+  * { box-sizing:border-box; }
+  html,body { margin:0; height:100%; background:#05080a; color:var(--ink); font:15px/1.4 system-ui,sans-serif; overflow:hidden; touch-action:none; }
+  #cam { position:fixed; inset:0; width:100%; height:100%; object-fit:cover; }
+  #ov { position:fixed; inset:0; width:100%; height:100%; pointer-events:none; }
+  .win { position:fixed; left:0; top:0; display:flex; flex-direction:column; border:1px solid var(--line); border-radius:10px; background:#000; overflow:hidden; box-shadow:0 18px 50px rgba(0,0,0,.55); }
+  .win.grab { border-color:var(--lime); box-shadow:0 0 0 2px var(--lime),0 18px 50px rgba(0,0,0,.55); }
+  .win.active:not(.grab) { border-color:rgba(198,244,50,.6); }
+  .bar { height:28px; flex:none; background:var(--glass); backdrop-filter:blur(8px); display:flex; align-items:center; justify-content:space-between; padding:0 8px; font-size:12px; cursor:grab; touch-action:none; }
+  .bar i { width:36px; height:4px; border-radius:2px; background:var(--line); }
+  .bar b { width:24px; height:24px; display:grid; place-items:center; font-size:16px; cursor:pointer; }
+  .frame { flex:1; width:100%; border:0; display:block; background:#fff; }
+  .content { flex:1; width:100%; min-height:0; overflow:auto; background:#0b0e10; display:none; align-items:center; justify-content:center; }
+  .content > * { max-width:100%; max-height:100%; }
+  .content pre { margin:0; padding:12px; width:100%; height:100%; overflow:auto; white-space:pre-wrap; color:#e8ece9; font:13px/1.45 ui-monospace,monospace; }
+  .content .note { padding:20px; text-align:center; color:#b8c0bb; }
+  #stage { position:fixed; inset:0; }
+  body.vr #stage { inset:0; }
+  #vrwrap { position:fixed; inset:0; display:none; background:#000; }
+  body.vr #vrwrap { display:flex; }
+  .eye { position:relative; width:50%; height:100%; overflow:hidden; }
+  .eye canvas { position:absolute; inset:0; width:100%; height:100%; }
+  #vrx { position:fixed; top:8px; left:50%; transform:translateX(-50%); z-index:50; padding:6px 14px; font-size:13px; opacity:.7; display:none; }
+  body.vr #vrx { display:block; }
+  body.vr #ui { display:none; }
+  #ui { position:fixed; left:0; right:0; bottom:0; padding:12px 12px calc(12px + env(safe-area-inset-bottom,0px)); display:flex; gap:8px; background:linear-gradient(transparent,rgba(0,0,0,.6)); }
+  #ui input { flex:1; min-width:0; padding:11px 12px; border-radius:10px; border:1px solid var(--line); background:var(--glass); color:var(--ink); font:inherit; }
+  button { padding:11px 16px; border-radius:10px; border:0; background:var(--lime); color:#0b1000; font:600 15px system-ui,sans-serif; }
+  button.ghost { background:var(--glass); color:var(--ink); border:1px solid var(--line); }
+  #gbar { position:fixed; left:50%; bottom:calc(14px + env(safe-area-inset-bottom,0px)); transform:translateX(-50%); display:none; gap:10px; z-index:80; }
+  #gbar .gb { min-width:84px; padding:16px 14px; border-radius:14px; background:var(--glass); border:2px solid var(--line); color:var(--ink); font:600 15px system-ui,sans-serif; text-align:center; backdrop-filter:blur(8px); }
+  #gbar .gb.hot { border-color:var(--lime); background:rgba(198,244,50,.28); }
+  #gcur { position:fixed; width:26px; height:26px; margin:-13px 0 0 -13px; border-radius:50%; border:3px solid var(--lime); background:rgba(198,244,50,.25); z-index:90; pointer-events:none; display:none; }
+  body.vr #gbar { bottom:auto; top:14px; }
+  #intro { position:fixed; inset:0; display:flex; flex-direction:column; justify-content:center; gap:14px; padding:28px; background:#05080a; }
+  #intro h1 { margin:0; font-size:40px; letter-spacing:-.02em; }
+  #intro p { margin:0; max-width:34ch; color:#b8c0bb; }
+  #msg { color:#ff9a8a; min-height:1.4em; }
+</style>
+</head>
+<body>
+<video id="cam" playsinline muted autoplay></video>
+<div id="stage">
+  <canvas id="ov"></canvas>
+  <div id="wins"></div>
+</div>
+
+<div id="vrwrap">
+  <div class="eye"><canvas id="eyeL"></canvas></div>
+  <div class="eye"><canvas id="eyeR"></canvas></div>
+</div>
+<button id="vrx" class="ghost">Exit VR</button>
+
+<div id="ui" hidden>
+  <input id="url" placeholder="Paste any link (website, video, PDF)" inputmode="url">
+  <button id="load">Open</button>
+  <button id="add" class="ghost">+ Window</button>
+  <button id="file" class="ghost">File</button>
+  <button id="vrbtn" class="ghost">VR</button>
+  <button id="flip" class="ghost">Flip</button>
+</div>
+<input id="picker" type="file" hidden>
+<div id="gbar">
+  <div class="gb" data-act="add">New window</div>
+  <div class="gb" data-act="vr">VR mode</div>
+  <div class="gb" data-act="close">Close window</div>
+  <div class="gb" data-act="flip">Flip camera</div>
+</div>
+<div id="gcur"></div>
+
+<div id="intro">
+  <h1>VR Vision</h1>
+  <p>See the room through your camera with a video screen floating in it. Pinch the screen to move it. Pinch with both hands to resize.</p>
+  <button id="start">Start camera</button>
+  <div id="msg"></div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/hands.js" crossorigin="anonymous"></script>
+<script>
+(() => {
+  const $ = id => document.getElementById(id);
+  const cam = $('cam'), ov = $('ov'), ctx = ov.getContext('2d');
+  let facing = 'environment', stream = null, hands = null, running = false;
+  const H = [{ pinch:false }, { pinch:false }];    // per-hand pinch state
+  const MAX = 4, wins = []; let cur = null;       // up to 4 windows
+  let drag = null, scale = null, dragWin = null;
+
+  function resize() { ov.width = innerWidth; ov.height = innerHeight; }
+  addEventListener('resize', resize); resize();
+
+  function applyRect(w) {
+    w.w = Math.max(160, Math.min(w.w, innerWidth * 1.2));
+    w.h = w.w * 9 / 16 + 28;
+    w.el.style.transform = `translate(${w.x}px,${w.y}px)`;
+    w.el.style.width = w.w + 'px'; w.el.style.height = w.h + 'px';
+  }
+  function setActive(w) { cur = w; wins.forEach(o => o.el.classList.toggle('active', o === w && wins.length > 1)); if (w) wins.splice(wins.indexOf(w), 1), wins.push(w), wins.forEach((o, i) => o.el.style.zIndex = 10 + i); }
+
+  function addWindow() {
+    if (wins.length >= MAX) { alert('Maximum 4 windows. Close one with the x button.'); return cur; }
+    const el = document.createElement('div'); el.className = 'win';
+    el.innerHTML = '<div class="bar"><span></span><i></i><b>×</b></div><iframe class="frame" allow="autoplay; encrypted-media; fullscreen; picture-in-picture; clipboard-write" allowfullscreen></iframe><div class="content"></div>';
+    $('wins').appendChild(el);
+    const n = wins.length, base = Math.min(innerWidth * .55, 420);
+    const w = { el, bar: el.querySelector('.bar'), frame: el.querySelector('.frame'), content: el.querySelector('.content'),
+      x: 16 + n * 40, y: innerHeight * .12 + n * 44, w: base, h: 0, blob: null, yaw: 0, pitch: 0 };
+    w.frame.style.display = 'none';
+    applyRect(w); wins.push(w);
+    { const q = screenToWorld(w.x + w.w / 2, w.y + w.h / 2); w.yaw = q.yaw; w.pitch = q.pitch; }
+    // drag by top bar (touch / mouse)
+    let tp = null;
+    w.bar.addEventListener('pointerdown', e => { if (e.target.tagName === 'B') return; setActive(w); tp = { dx: e.clientX - w.x, dy: e.clientY - w.y }; w.bar.setPointerCapture(e.pointerId); });
+    w.bar.addEventListener('pointermove', e => { if (tp) { w.x = e.clientX - tp.dx; w.y = e.clientY - tp.dy; applyRect(w); } });
+    w.bar.addEventListener('pointerup', () => tp = null);
+    w.el.addEventListener('pointerdown', () => setActive(w));
+    w.bar.querySelector('b').onclick = () => closeWindow(w);
+    setActive(w); updateAdd();
+    return w;
+  }
+  function closeWindow(w) {
+    if (w.blob) URL.revokeObjectURL(w.blob);
+    w.el.remove(); wins.splice(wins.indexOf(w), 1);
+    if (dragWin === w) { drag = null; dragWin = null; }
+    cur = wins[wins.length - 1] || null; setActive(cur); updateAdd();
+  }
+  function updateAdd() { $('add').textContent = wins.length >= MAX ? 'Max 4' : `+ Window (${wins.length}/${MAX})`; }
+
+  // target window: the active one, or a new one if none exists
+  const target = () => cur || addWindow();
+  function showFrame(w, src) { w.content.style.display = 'none'; w.content.innerHTML = ''; w.frame.style.display = 'block'; w.frame.src = src; }
+  function showContent(w, node) { w.frame.style.display = 'none'; w.frame.src = 'about:blank'; w.content.innerHTML = ''; w.content.appendChild(node); w.content.style.display = 'flex'; }
+  function note(t) { const d = document.createElement('div'); d.className = 'note'; d.textContent = t; return d; }
+
+  function openLink(raw) {
+    let v = (raw || '').trim();
+    if (!v) return;
+    const w = target(); if (!w) return;
+    const m = v.match(/(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/)|youtu\.be\/)([\w-]{11})/);
+    if (m) return showFrame(w, `https://www.youtube-nocookie.com/embed/${m[1]}?playsinline=1&autoplay=1&rel=0`);
+    if (!/^[a-z][a-z0-9+.-]*:/i.test(v)) v = 'https://' + v;
+    const gd = v.match(/drive\.google\.com\/file\/d\/([\w-]+)/);
+    if (gd) v = `https://drive.google.com/file/d/${gd[1]}/preview`;
+    if (/\.(png|jpe?g|gif|webp|svg|avif)(\?|$)/i.test(v)) { const i = new Image(); i.src = v; return showContent(w, i); }
+    if (/\.(mp4|webm|ogv|mov|m4v)(\?|$)/i.test(v)) { const x = document.createElement('video'); x.src = v; x.controls = true; x.playsInline = true; x.autoplay = true; return showContent(w, x); }
+    if (/\.(mp3|wav|ogg|m4a|aac)(\?|$)/i.test(v)) { const x = document.createElement('audio'); x.src = v; x.controls = true; x.autoplay = true; return showContent(w, x); }
+    showFrame(w, v);   // websites, PDFs, anything else
+  }
+
+  async function openFile(f) {
+    if (!f) return;
+    const w = target(); if (!w) return;
+    if (w.blob) URL.revokeObjectURL(w.blob);
+    w.blob = URL.createObjectURL(f);
+    const t = f.type || '', n = f.name.toLowerCase();
+    if (t.startsWith('image/')) { const i = new Image(); i.src = w.blob; return showContent(w, i); }
+    if (t.startsWith('video/')) { const x = document.createElement('video'); x.src = w.blob; x.controls = true; x.playsInline = true; x.autoplay = true; return showContent(w, x); }
+    if (t.startsWith('audio/')) { const x = document.createElement('audio'); x.src = w.blob; x.controls = true; x.autoplay = true; return showContent(w, x); }
+    if (t === 'application/pdf' || n.endsWith('.pdf')) return showFrame(w, w.blob);
+    if (t.startsWith('text/') || /\.(txt|md|json|csv|js|css|html?|xml|log|py|java|c|cpp|ini|yml|yaml)$/.test(n)) {
+      const pre = document.createElement('pre'); pre.textContent = await f.text(); return showContent(w, pre);
+    }
+    showContent(w, note('This file type cannot be previewed in the browser: ' + f.name));
+  }
+
+
+  // ---------- hands-free control: point with the index finger, hold to press ----------
+  const gbar = $('gbar'), gcur = $('gcur');
+  const DWELL = 700;                       // ms the fingertip must stay on a button
+  let dwell = { el: null, t0: 0 }, lastFire = 0, wasPointing = false, tip = null;
+
+  function fire(act) {
+    if (performance.now() - lastFire < 900) return; lastFire = performance.now();
+    if (act === 'add') { const w = addWindow(); if (w) showContent(w, note('Paste a link, or tap File, to open something here.')); }
+    else if (act === 'vr') setVR(!vr);
+    else if (act === 'close') { if (cur) closeWindow(cur); }
+    else if (act === 'flip') { facing = facing === 'environment' ? 'user' : 'environment'; openCamera(); }
+  }
+
+  // pointing = index finger extended, other three fingers folded
+  function isPointing(pp) {
+    const up = (t, p) => d(pp[t], pp[0]) > d(pp[p], pp[0]) * 1.08;
+    return up(8, 6) && !up(12, 10) && !up(16, 14) && !up(20, 18);
+  }
+
+  function gestureFrame(handsPts) {          // handsPts: array of {pp, pinch}
+    let p = null;
+    for (const h of handsPts) if (!h.pinch && isPointing(h.pp)) { p = h.pp[8]; break; }
+    if (!p) {
+      gcur.style.display = 'none'; tip = null;
+      if (dwell.el) dwell.el.classList.remove('hot'); dwell.el = null; wasPointing = false;
+      return;
+    }
+    tip = p; gcur.style.display = vr ? 'none' : 'block'; gcur.style.left = p.x + 'px'; gcur.style.top = p.y + 'px';
+    let hot = null;
+    const half = innerWidth / 2;
+    if (vr) {
+      // buttons are drawn inside one eye (width = half): same layout as drawVR
+      const ow = half, bw = ow * .22, gap = ow * .02, tot = bw * 4 + gap * 3, bx0 = (ow - tot) / 2;
+      const hx = p.x % ow, acts = ['add','vr','close','flip'];
+      acts.forEach((a, i) => {
+        const bx = bx0 + i * (bw + gap);
+        if (hx > bx - 10 && hx < bx + bw + 10 && p.y > 4 && p.y < 76) hot = gbar.querySelector(`[data-act="${a}"]`);
+      });
+    } else {
+      gbar.querySelectorAll('.gb').forEach(b => {
+        const r = b.getBoundingClientRect();
+        if (p.x > r.left - 14 && p.x < r.right + 14 && p.y > r.top - 14 && p.y < r.bottom + 14) hot = b;
+      });
+    }
+    if (hot !== dwell.el) { if (dwell.el) dwell.el.classList.remove('hot'); dwell = { el: hot, t0: performance.now() }; }
+    if (hot) {
+      hot.classList.add('hot');
+      if (performance.now() - dwell.t0 > DWELL) { fire(hot.dataset.act); dwell.t0 = performance.now() + 1000; }
+    }
+  }
+
+
+  // ---------- 360 degree world anchoring (phone gyroscope) ----------
+  // Each window lives at a fixed yaw/pitch (degrees) in the room. We read the phone's heading
+  // and place each window on screen relative to where the phone is pointing.
+  const O = { yaw: 0, pitch: 0, base: null, ok: false };
+  const FOV_H = 62;                                  // approx horizontal field of view of the phone camera (deg)
+  let pxPerDeg = 10;
+  const wrap = a => ((a + 540) % 360) - 180;
+  function onOrient(e) {
+    if (e.alpha == null || e.beta == null) return;
+    // compass-like yaw from alpha; pitch from beta (90 = phone upright)
+    const yaw = (e.webkitCompassHeading != null) ? -e.webkitCompassHeading : e.alpha;
+    O.yaw = yaw; O.pitch = e.beta - 90; O.ok = true;
+    if (O.base === null) O.base = O.yaw;
+  }
+  async function startOrient() {
+    try {
+      if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) {
+        const r = await DeviceOrientationEvent.requestPermission(); if (r !== 'granted') return;
+      }
+      addEventListener('deviceorientationabsolute', onOrient, true);
+      addEventListener('deviceorientation', onOrient, true);
+    } catch (e) {}
+  }
+  // yaw/pitch of a point relative to the view -> screen px
+  function worldToScreen(w) {
+    const dy = wrap(w.yaw - (O.yaw - O.base)), dp = w.pitch - O.pitch;
+    return { x: innerWidth / 2 + dy * pxPerDeg, y: innerHeight / 2 + dp * pxPerDeg, behind: Math.abs(dy) > 100 };
+  }
+  function screenToWorld(x, y) {
+    return { yaw: wrap((x - innerWidth / 2) / pxPerDeg + (O.yaw - O.base)), pitch: (y - innerHeight / 2) / pxPerDeg + O.pitch };
+  }
+  // update every window's on-screen position from its world anchor
+  function layoutWorld() {
+    pxPerDeg = innerWidth / FOV_H;
+    wins.forEach(w => {
+      if (w === dragWin || w === (scale && scale.win)) { // being held: world anchor follows the hand
+        const q = screenToWorld(w.x + w.w / 2, w.y + w.h / 2); w.yaw = q.yaw; w.pitch = q.pitch;
+      } else if (O.ok) {
+        const q = worldToScreen(w);
+        w.x = q.x - w.w / 2; w.y = q.y - w.h / 2;
+      }
+      const dy = O.ok ? Math.abs(wrap(w.yaw - (O.yaw - O.base))) : 0;
+      w.el.style.visibility = dy > 80 ? 'hidden' : 'visible';   // window is behind you
+      applyRect(w);
+    });
+  }
+
+  // ---------- VR (split screen for phone headsets) ----------
+  const eL = $('eyeL'), eR = $('eyeR');
+  let vr = false;
+  function drawVR() {
+    if (!vr) return;
+    layoutWorld();
+    const ow = innerWidth / 2, oh = innerHeight;
+    [eL, eR].forEach(c => { if (c.width !== ow) c.width = ow; if (c.height !== oh) c.height = oh; });
+    if (cam.videoWidth) {
+      const vw = cam.videoWidth, vh = cam.videoHeight, k = Math.max(ow / vw, oh / vh);
+      const w = vw * k, h = vh * k, x = (ow - w) / 2, y = (oh - h) / 2;
+      [eL, eR].forEach(c => {
+        const g = c.getContext('2d'); g.save();
+        if (facing === 'user') { g.translate(ow, 0); g.scale(-1, 1); }
+        g.drawImage(cam, x, y, w, h); g.restore();
+        // floating screen placeholder (live pages cannot be copied into a canvas)
+        // gesture buttons
+        const labs = ['New window', 'VR mode', 'Close window', 'Flip camera'];
+        const bw = ow * .22, gap = ow * .02, tot = bw * 4 + gap * 3, bx0 = (ow - tot) / 2;
+        labs.forEach((t, i) => {
+          const bx = bx0 + i * (bw + gap), by = 14, bh = 52;
+          const on = dwell.el && dwell.el.dataset.act === ['add','vr','close','flip'][i];
+          g.fillStyle = on ? 'rgba(198,244,50,.4)' : 'rgba(14,18,22,.7)'; g.fillRect(bx, by, bw, bh);
+          g.strokeStyle = on ? '#c6f432' : 'rgba(255,255,255,.4)'; g.lineWidth = 2; g.strokeRect(bx, by, bw, bh);
+          g.fillStyle = '#f3f5f2'; g.font = '600 ' + Math.max(11, ow * .028) + 'px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+          g.fillText(t, bx + bw / 2, by + bh / 2);
+        });
+        if (tip) {
+          const cx = tip.x / innerWidth * ow;
+          g.strokeStyle = '#c6f432'; g.lineWidth = 3; g.beginPath(); g.arc(cx, tip.y, 13, 0, 6.3); g.stroke();
+        }
+        wins.forEach(o => {
+          if (o.el.style.visibility === 'hidden') return;
+          const sx = o.x / innerWidth * ow, sw = o.w / innerWidth * ow, sy = o.y, sh = o.h;
+          g.fillStyle = 'rgba(10,14,18,.55)'; g.fillRect(sx, sy, sw, sh);
+          g.strokeStyle = o.el.classList.contains('grab') ? '#c6f432' : 'rgba(255,255,255,.5)';
+          g.lineWidth = 2; g.strokeRect(sx, sy, sw, sh);
+        });
+      });
+    }
+    requestAnimationFrame(drawVR);
+  }
+  async function setVR(on) {
+    vr = on; document.body.classList.toggle('vr', on);
+    if (on) {
+      try { await document.documentElement.requestFullscreen(); } catch (e) {}
+      try { await screen.orientation.lock('landscape'); } catch (e) {}
+      cam.style.visibility = 'hidden'; drawVR();
+    } else {
+      cam.style.visibility = 'visible';
+      try { screen.orientation.unlock(); } catch (e) {}
+      if (document.fullscreenElement) document.exitFullscreen();
+    }
+    resize();
+  }
+
+  async function openCamera() {
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false });
+    cam.srcObject = stream; await cam.play();
+    cam.style.transform = facing === 'user' ? 'scaleX(-1)' : 'none';
+  }
+
+  // map normalized landmark -> screen px, matching object-fit: cover
+  function toScreen(p) {
+    const vw = cam.videoWidth, vh = cam.videoHeight, W = innerWidth, Hh = innerHeight;
+    const k = Math.max(W / vw, Hh / vh);
+    let x = p.x * vw * k - (vw * k - W) / 2;
+    const y = p.y * vh * k - (vh * k - Hh) / 2;
+    if (facing === 'user') x = W - x;
+    return { x, y };
+  }
+
+  const d = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+  const inside = (w, p, m = 24) => p.x > w.x - m && p.x < w.x + w.w + m && p.y > w.y - m && p.y < w.y + w.h + m;
+  const hit = p => { for (let i = wins.length - 1; i >= 0; i--) if (wins[i].el.style.visibility !== 'hidden' && inside(wins[i], p)) return wins[i]; return null; };
+
+  function onResults(r) {
+    ctx.clearRect(0, 0, ov.width, ov.height);
+    const seen = [false, false], pts = [null, null], gh = [];
+    (r.multiHandLandmarks || []).slice(0, 2).forEach((lm, i) => {
+      const pp = lm.map(toScreen);
+      const palm = d(pp[0], pp[9]) || 1;
+      const ratio = d(pp[4], pp[8]) / palm;
+      const was = H[i].pinch;
+      H[i].pinch = was ? ratio < 0.38 : ratio < 0.26;   // hysteresis
+      seen[i] = true; gh.push({ pp, pinch: H[i].pinch });
+      pts[i] = { x: (pp[4].x + pp[8].x) / 2, y: (pp[4].y + pp[8].y) / 2 };
+      ctx.fillStyle = 'rgba(255,255,255,.7)';
+      pp.forEach(p => { ctx.beginPath(); ctx.arc(p.x, p.y, 3, 0, 6.3); ctx.fill(); });
+      ctx.strokeStyle = H[i].pinch ? '#c6f432' : 'rgba(255,255,255,.8)'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(pts[i].x, pts[i].y, H[i].pinch ? 12 : 18, 0, 6.3); ctx.stroke();
+    });
+    seen.forEach((s, i) => { if (!s) H[i].pinch = false; });
+    gestureFrame(gh);
+
+    const a = H[0].pinch && pts[0], b = H[1].pinch && pts[1];
+    wins.forEach(o => o.el.classList.remove('grab'));
+    if (a && b) {                                   // two-hand resize of the window being held
+      const w = scale ? scale.win : (hit(a) || hit(b) || cur);
+      if (w) {
+        const dist = d(a, b);
+        if (!scale) scale = { win: w, dist, w: w.w, cx: w.x + w.w / 2, cy: w.y + w.h / 2 };
+        w.w = scale.w * dist / scale.dist; applyRect(w);
+        w.x = scale.cx - w.w / 2; w.y = scale.cy - w.h / 2; applyRect(w);
+        w.el.classList.add('grab'); setActive(w);
+      }
+      drag = null; dragWin = null;
+    } else {
+      scale = null;
+      const p = a || b;
+      if (p) {
+        if (!drag) { const w = hit(p); if (w) { dragWin = w; drag = { dx: p.x - w.x, dy: p.y - w.y }; setActive(w); } }
+        if (drag && dragWin) {
+          dragWin.x += (p.x - drag.dx - dragWin.x) * 0.6; dragWin.y += (p.y - drag.dy - dragWin.y) * 0.6; applyRect(dragWin);
+          dragWin.el.classList.add('grab');
+        }
+      } else { drag = null; dragWin = null; }
+    }
+  }
+
+  async function loop() {
+    if (!running) return;
+    layoutWorld();
+    if (cam.readyState >= 2) { try { await hands.send({ image: cam }); } catch (e) {} }
+    requestAnimationFrame(loop);
+  }
+
+  $('load').onclick = () => openLink($('url').value);
+  $('url').addEventListener('keydown', e => { if (e.key === 'Enter') openLink($('url').value); });
+  $('add').onclick = () => { const w = addWindow(); if (w) showContent(w, note('Paste a link below or tap File to open something here.')); };
+  $('file').onclick = () => $('picker').click();
+  $('picker').onchange = e => openFile(e.target.files[0]);
+  $('vrbtn').onclick = () => setVR(true);
+  $('vrx').onclick = () => setVR(false);
+  $('flip').onclick = async () => { facing = facing === 'environment' ? 'user' : 'environment'; await openCamera(); };
+
+  $('start').onclick = async () => {
+    $('msg').textContent = '';
+    try {
+      await startOrient();
+      await openCamera();
+      hands = new Hands({ locateFile: f => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1675469240/${f}` });
+      hands.setOptions({ maxNumHands: 2, modelComplexity: 0, minDetectionConfidence: .6, minTrackingConfidence: .5 });
+      hands.onResults(onResults);
+      const w0 = addWindow(); w0.w = Math.min(innerWidth * .8, 520); w0.x = (innerWidth - w0.w) / 2; w0.y = innerHeight * .18; applyRect(w0);
+      showContent(w0, note('Paste a link below or tap File to open something here.'));
+      $('intro').remove(); $('ui').hidden = false; gbar.style.display = 'flex';
+      running = true; loop();
+    } catch (e) {
+      $('msg').textContent = location.protocol === 'file:' || !isSecureContext
+        ? 'Camera needs HTTPS. Host this page (for example on GitHub Pages) and open it from there.'
+        : 'Could not start the camera: ' + (e.message || e.name);
+    }
+  };
+})();
+</script>
+</body>
+</html>
